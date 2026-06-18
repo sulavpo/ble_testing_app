@@ -1,0 +1,47 @@
+import 'dart:async';
+import '../../services/ble_service.dart';
+import '../../services/permission_service.dart';
+import '../models/ble_device_model.dart';
+import '../models/ble_service_model.dart';
+import '../models/ble_log_model.dart';
+
+class BleRepositoryImpl {
+  final BleService _bleService;
+  final PermissionService _permissionService;
+
+  BleRepositoryImpl(this._bleService, this._permissionService);
+
+  Stream<BleDeviceModel> get deviceStream => _bleService.deviceStream;
+  Stream<DeviceConnectionStatus> get connectionStream => _bleService.connectionStream;
+  Stream<BleLogModel> get logStream => _bleService.logStream;
+
+  Future<bool> requestPermissions() => _permissionService.requestBlePermissions();
+  Future<bool> checkPermissions() => _permissionService.checkBlePermissions();
+  Future<void> openSettings() => _permissionService.openSettings();
+
+  void startScan() => _bleService.startScan();
+  void stopScan() => _bleService.stopScan();
+
+  Future<void> connectToDevice(String deviceId) => _bleService.connectToDevice(deviceId);
+  void disconnect() => _bleService.disconnect();
+
+  Future<List<BleServiceModel>> discoverServices(String deviceId) =>
+      _bleService.discoverServices(deviceId);
+
+  Future<List<int>> readCharacteristic(String deviceId, String serviceUuid, String charUuid) =>
+      _bleService.readCharacteristic(deviceId, serviceUuid, charUuid);
+
+  Future<void> writeCharacteristic(
+    String deviceId,
+    String serviceUuid,
+    String charUuid,
+    List<int> value, {
+    bool withResponse = true,
+  }) =>
+      _bleService.writeCharacteristic(deviceId, serviceUuid, charUuid, value,
+          withResponse: withResponse);
+
+  Stream<List<int>> subscribeToCharacteristic(
+          String deviceId, String serviceUuid, String charUuid) =>
+      _bleService.subscribeToCharacteristic(deviceId, serviceUuid, charUuid);
+}

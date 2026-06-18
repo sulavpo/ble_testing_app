@@ -1,0 +1,42 @@
+name: nds_ble_app
+description: NDS Test App - BLE Device Scanner and Explorer
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.10.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # BLE
+  flutter_reactive_ble: ^5.3.2
+
+  # State management
+  flutter_bloc: ^8.1.6
+  bloc: ^8.1.4
+  equatable: ^2.0.5
+
+  # DI
+  get_it: ^7.7.0
+
+  # Permissions
+  permission_handler: ^11.3.1
+
+  # Utils
+  rxdart: ^0.27.7
+  intl: ^0.19.0
+  uuid: ^4.4.2
+
+  # UI
+  cupertino_icons: ^1.0.8
+  package_info_plus: ^10.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
