@@ -28,7 +28,7 @@ class LightControlScreen extends StatefulWidget {
 }
 
 class _LightControlScreenState extends State<LightControlScreen> {
-  bool _lightOn = false;
+  bool _lightOn = true;
   double _hue = 180;
   double _brightness = 75;
   double _cct = 4000;
@@ -56,6 +56,9 @@ class _LightControlScreenState extends State<LightControlScreen> {
     _charBloc = context.read<CharacteristicsBloc>();
 
     _notifSub = _charBloc.stream.listen(_onCharState);
+
+    // Send ON immediately so firmware matches the initial UI state.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _sendOnOff(true));
   }
 
   void _onCharState(CharacteristicsState state) {
