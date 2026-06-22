@@ -44,4 +44,10 @@ class BleRepositoryImpl {
   Stream<List<int>> subscribeToCharacteristic(
           String deviceId, String serviceUuid, String charUuid) =>
       _bleService.subscribeToCharacteristic(deviceId, serviceUuid, charUuid);
+
+  Future<void> otaWrite(String deviceId, String serviceUuid, String charUuid, List<int> chunk) =>
+      _bleService.otaWrite(deviceId, serviceUuid, charUuid, chunk);
+
+  Future<void> otaWriteNoRsp(String deviceId, String serviceUuid, String charUuid, List<int> chunk) =>
+      _bleService.otaWriteNoRsp(deviceId, serviceUuid, charUuid, chunk);
 }

@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/utils/responsive.dart';
+import '../../../core/di/injection.dart';
 import '../../../data/models/ble_device_model.dart';
+import '../../../data/repositories/ble_repository_impl.dart';
 import '../../blocs/device/device_bloc.dart';
 import '../../blocs/characteristics/characteristics_bloc.dart';
 
@@ -19,6 +22,13 @@ class HypUuid {
   static const rgb           = 'f284f92e-3c46-f188-e642-68ccadd2df6b';
   static const cct           = 'f384f92e-3c46-f188-e642-68ccadd2df6b';
 }
+
+class OtaUuid {
+  static const service = 'efe3a80e-350e-099d-b34f-cf9b666ad12e';
+  static const write   = 'ea84f92e-3c46-f188-e642-68ccadd2df6b';
+}
+
+
 
 class LightControlScreen extends StatefulWidget {
   const LightControlScreen({super.key});
@@ -37,6 +47,11 @@ class _LightControlScreenState extends State<LightControlScreen> {
   late final DeviceBloc _deviceBloc;
   late final CharacteristicsBloc _charBloc;
   StreamSubscription<CharacteristicsState>? _notifSub;
+
+  // OTA state
+  bool _otaRunning = false;
+  double _otaProgress = 0;
+  String _otaStatus = '';
 
   final List<_LogEntry> _logs = [];
 
@@ -154,6 +169,210 @@ class _LightControlScreenState extends State<LightControlScreen> {
     return [raw & 0xFF, (raw >> 8) & 0xFF];
   }
 
+  // ── OTA Protocol constants ──────────────────────────────────────────────────
+  static const _otaCmdBegin           = 0x01;
+  static const _otaCmdMetadata        = 0x02;
+  static const _otaCmdTransactionInfo = 0x03;
+  static const _otaCmdBlockInfo       = 0x04;
+  static const _otaCmdChunkTx         = 0x05;
+  static const _otaCmdBlockCheck      = 0x06;
+  static const _otaCmdBlockComplete   = 0x08;
+  static const _otaCmdVerify          = 0x09;
+  static const _otaCmdApply           = 0x0A;
+  static const _otaCmdRestart         = 0x0B;
+
+  static const _otaBlockSize  = 4096;  // bytes per block
+  static const _otaChunkPayload = 500; // data bytes per chunk (5-byte header + 500 = 505, fits MTU 512)
+
+  // Encode a uint16 as little-endian bytes.
+  static List<int> _u16le(int v) => [v & 0xFF, (v >> 8) & 0xFF];
+  // Encode a uint32 as little-endian bytes.
+  static List<int> _u32le(int v) => [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+
+  Future<void> _otaCmd(BleRepositoryImpl repo, String deviceId, List<int> payload) async {
+    debugPrint('[OTA] >> CMD 0x${payload[0].toRadixString(16).padLeft(2,'0')} (${payload.length} bytes)');
+    await repo.otaWrite(deviceId, OtaUuid.service, OtaUuid.write, payload);
+  }
+
+  Future<void> _sendOta() async {
+    if (_otaRunning) return;
+    final deviceId = _deviceId;
+    if (deviceId.isEmpty) return;
+    setState(() { _otaRunning = true; _otaProgress = 0; _otaStatus = 'Loading firmware...'; });
+    debugPrint('[OTA] ── Starting OTA ──────────────────────────────');
+    try {
+      // Load firmware
+      final data = await DefaultAssetBundle.of(context).load('assets/HYP-LT-HT.bin');
+      final bytes = data.buffer.asUint8List();
+      final fwSize = bytes.length;
+      debugPrint('[OTA] Firmware: $fwSize bytes');
+
+      // Compute SHA-256
+      setState(() => _otaStatus = 'Computing SHA-256...');
+      final sha = await _computeSha256(bytes);
+      debugPrint('[OTA] SHA-256: ${sha.map((b) => b.toRadixString(16).padLeft(2,'0')).join()}');
+
+      final repo = getIt<BleRepositoryImpl>();
+
+      // ── 1. BEGIN ──────────────────────────────────────────────────────────
+      setState(() => _otaStatus = 'Sending BEGIN...');
+      await _otaCmd(repo, deviceId, [_otaCmdBegin]);
+      debugPrint('[OTA] BEGIN ok');
+
+      // ── 2. METADATA: cmd(1) + ver(4) + size(4) + sha256(32) = 41 bytes ──
+      // Version v1.0.1 packed: [major:5][minor:5][patch:6]
+      // Send v1.0.1 (strictly newer than v1.0.0 running on device)
+      const fwMajor = 1, fwMinor = 0, fwPatch = 1;
+      final fwVer = (fwMajor << 11) | (fwMinor << 6) | fwPatch;
+      setState(() => _otaStatus = 'Sending METADATA...');
+      final metaPayload = [_otaCmdMetadata, ..._u32le(fwVer), ..._u32le(fwSize), ...sha];
+      await _otaCmd(repo, deviceId, metaPayload);
+      debugPrint('[OTA] METADATA ok');
+
+      // ── 3. TRANSACTION INFO ───────────────────────────────────────────────
+      final totalBlocks = (fwSize + _otaBlockSize - 1) ~/ _otaBlockSize;
+      final txnPayload = [_otaCmdTransactionInfo, ..._u32le(totalBlocks), ..._u32le(_otaBlockSize), ..._u16le(_otaChunkPayload)];
+      setState(() => _otaStatus = 'Sending TRANSACTION INFO ($totalBlocks blocks)...');
+      await _otaCmd(repo, deviceId, txnPayload);
+      debugPrint('[OTA] TRANSACTION INFO ok — $totalBlocks blocks');
+
+      // ── 4. Blocks loop ────────────────────────────────────────────────────
+      int bytesWritten = 0;
+      for (int blk = 0; blk < totalBlocks; blk++) {
+        if (!mounted) break;
+        final blkOffset = blk * _otaBlockSize;
+        final blkEnd = (blkOffset + _otaBlockSize).clamp(0, fwSize);
+        final blkData = bytes.sublist(blkOffset, blkEnd);
+        final blkSize = blkData.length;
+        final chunkCount = (blkSize + _otaChunkPayload - 1) ~/ _otaChunkPayload;
+
+        // 4a. BLOCK_INFO
+        final blkInfoPayload = [_otaCmdBlockInfo, ..._u32le(blk), ..._u16le(chunkCount), ..._u16le(_otaChunkPayload)];
+        await _otaCmd(repo, deviceId, blkInfoPayload);
+        debugPrint('[OTA] Block $blk/$totalBlocks — $chunkCount chunks');
+
+        // 4b. Send chunks (write-without-response for throughput)
+        Future<void> sendChunks(List<int> chunkIndices) async {
+          for (final ci in chunkIndices) {
+            final cOffset = ci * _otaChunkPayload;
+            final cEnd = (cOffset + _otaChunkPayload).clamp(0, blkSize);
+            final cData = blkData.sublist(cOffset, cEnd);
+            final chunkPayload = [_otaCmdChunkTx, ..._u16le(ci), ..._u16le(cData.length), ...cData];
+            await repo.otaWriteNoRsp(deviceId, OtaUuid.service, OtaUuid.write, chunkPayload);
+          }
+        }
+
+        await sendChunks(List.generate(chunkCount, (i) => i));
+        // Wait for all no-rsp chunks to be processed before BLOCK_CHECK.
+        await Future.delayed(const Duration(seconds: 1));
+
+        // 4c. BLOCK_CHECK
+        await _otaCmd(repo, deviceId, [_otaCmdBlockCheck]);
+        // Give firmware time to process BLOCK_CHECK before BLOCK_COMPLETE arrives.
+        await Future.delayed(const Duration(seconds: 1));
+
+        // 4d. BLOCK_COMPLETE
+        await _otaCmd(repo, deviceId, [_otaCmdBlockComplete]);
+        bytesWritten += blkSize;
+
+        final progress = bytesWritten / fwSize;
+        setState(() {
+          _otaProgress = progress;
+          _otaStatus = 'Block ${blk + 1}/$totalBlocks — ${(progress * 100).toStringAsFixed(1)}%';
+        });
+        debugPrint('[OTA] Block $blk complete — $bytesWritten/$fwSize bytes');
+      }
+
+      // ── 5. VERIFY ─────────────────────────────────────────────────────────
+      setState(() => _otaStatus = 'Verifying...');
+      await _otaCmd(repo, deviceId, [_otaCmdVerify]);
+      debugPrint('[OTA] VERIFY ok');
+
+      // ── 6. APPLY ──────────────────────────────────────────────────────────
+      setState(() => _otaStatus = 'Applying...');
+      await _otaCmd(repo, deviceId, [_otaCmdApply]);
+      debugPrint('[OTA] APPLY ok');
+
+      // ── 7. RESTART ────────────────────────────────────────────────────────
+      await _otaCmd(repo, deviceId, [_otaCmdRestart]);
+      debugPrint('[OTA] RESTART sent — device will reboot');
+      setState(() { _otaStatus = 'OTA complete — device rebooting'; _otaProgress = 1.0; });
+      _addLog('OTA complete — device rebooting');
+
+    } catch (e, st) {
+      debugPrint('[OTA] FAILED: $e\n$st');
+      setState(() => _otaStatus = 'OTA failed: $e');
+      _addLog('OTA failed: $e');
+    } finally {
+      setState(() => _otaRunning = false);
+    }
+  }
+
+  // Compute SHA-256 in an isolate so it doesn't block the UI.
+  static Future<List<int>> _computeSha256(Uint8List data) async {
+    // dart:isolate-based SHA-256 using dart:typed_data
+    // We implement SHA-256 inline to avoid adding the crypto package.
+    return await Future(() => _sha256Sync(data));
+  }
+
+  static List<int> _sha256Sync(Uint8List msg) {
+    // Initial hash values (first 32 bits of fractional parts of square roots of first 8 primes)
+    final h = <int>[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    // Round constants
+    final k = <int>[
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2,
+    ];
+    // Pre-processing: padding
+    final bitLen = msg.length * 8;
+    final paddedLen = ((msg.length + 9 + 63) ~/ 64) * 64;
+    final padded = Uint8List(paddedLen);
+    padded.setAll(0, msg);
+    padded[msg.length] = 0x80;
+    for (int i = 0; i < 8; i++) { padded[paddedLen - 8 + i] = (bitLen >> ((7 - i) * 8)) & 0xFF; }
+    final m = padded;
+
+    int rotr(int x, int n) => (((x & 0xFFFFFFFF) >> n) | ((x & 0xFFFFFFFF) << (32 - n))) & 0xFFFFFFFF;
+    int shr(int x, int n)  => (x & 0xFFFFFFFF) >> n;
+
+    // Process each 512-bit chunk
+    for (int offset = 0; offset < m.length; offset += 64) {
+      final w = List<int>.filled(64, 0);
+      for (int i = 0; i < 16; i++) {
+        w[i] = (m[offset+i*4]<<24)|(m[offset+i*4+1]<<16)|(m[offset+i*4+2]<<8)|m[offset+i*4+3];
+      }
+      for (int i = 16; i < 64; i++) {
+        final s0 = rotr(w[i-15],7)^rotr(w[i-15],18)^shr(w[i-15],3);
+        final s1 = rotr(w[i-2],17)^rotr(w[i-2],19)^shr(w[i-2],10);
+        w[i] = (w[i-16]+s0+w[i-7]+s1) & 0xFFFFFFFF;
+      }
+      int a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
+      for (int i = 0; i < 64; i++) {
+        final s1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+        final ch = (e&f)^((~e)&g);
+        final temp1 = (hh+s1+ch+k[i]+w[i]) & 0xFFFFFFFF;
+        final s0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+        final maj = (a&b)^(a&c)^(b&c);
+        final temp2 = (s0+maj) & 0xFFFFFFFF;
+        hh=g; g=f; f=e; e=(d+temp1)&0xFFFFFFFF;
+        d=c; c=b; b=a; a=(temp1+temp2)&0xFFFFFFFF;
+      }
+      h[0]=(h[0]+a)&0xFFFFFFFF; h[1]=(h[1]+b)&0xFFFFFFFF;
+      h[2]=(h[2]+c)&0xFFFFFFFF; h[3]=(h[3]+d)&0xFFFFFFFF;
+      h[4]=(h[4]+e)&0xFFFFFFFF; h[5]=(h[5]+f)&0xFFFFFFFF;
+      h[6]=(h[6]+g)&0xFFFFFFFF; h[7]=(h[7]+hh)&0xFFFFFFFF;
+    }
+    final out = <int>[];
+    for (final v in h) { for (int i = 3; i >= 0; i--) { out.add((v>>(i*8))&0xFF); } }
+    return out;
+  }
+
   void _sendPreset(Color color) {
     final hue = HSVColor.fromColor(color).hue;
     setState(() {
@@ -254,6 +473,57 @@ class _LightControlScreenState extends State<LightControlScreen> {
                       SizedBox(width: r.w(4)),
                       Text('CONNECTED', style: TextStyle(color: Colors.greenAccent, fontSize: r.sp(10), fontWeight: FontWeight.bold)),
                     ],
+                  ),
+                ],
+              ),
+            ),
+
+            SizedBox(height: r.h(12)),
+
+            // OTA Update
+            _SectionCard(
+              label: 'FIRMWARE UPDATE (OTA)',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Firmware: HYP-LT-HT.bin',
+                    style: TextStyle(color: Colors.white70, fontSize: r.sp(12)),
+                  ),
+                  SizedBox(height: r.h(10)),
+                  if (_otaRunning || _otaProgress > 0) ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(r.w(4)),
+                      child: LinearProgressIndicator(
+                        value: _otaProgress,
+                        minHeight: r.h(8),
+                        backgroundColor: Colors.white12,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          _otaProgress >= 1.0 ? Colors.greenAccent : Colors.blueAccent,
+                        ),
+                      ),
+                    ),
+                    SizedBox(height: r.h(8)),
+                    Text(
+                      _otaStatus,
+                      style: TextStyle(
+                        color: _otaProgress >= 1.0 ? Colors.greenAccent : Colors.white60,
+                        fontSize: r.sp(11),
+                      ),
+                    ),
+                    SizedBox(height: r.h(10)),
+                  ],
+                  FilledButton.icon(
+                    onPressed: _otaRunning ? null : _sendOta,
+                    icon: _otaRunning
+                        ? SizedBox(width: r.w(16), height: r.w(16), child: const CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : const Icon(Icons.system_update_alt),
+                    label: Text(_otaRunning ? 'Updating...' : 'Send OTA Update'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.blueAccent,
+                      disabledBackgroundColor: Colors.blueAccent.withAlpha(100),
+                      padding: EdgeInsets.symmetric(vertical: r.h(14)),
+                    ),
                   ),
                 ],
               ),

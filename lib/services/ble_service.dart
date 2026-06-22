@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import '../data/models/ble_device_model.dart';
 import '../data/models/ble_service_model.dart';
@@ -70,6 +71,13 @@ class BleService {
           case DeviceConnectionState.connected:
             _connectionController.add(DeviceConnectionStatus.connected);
             _addLog(BleLogOperation.deviceConnected, 'Connected to $deviceId', deviceId: deviceId);
+            debugPrint('[BLE] Connected to $deviceId — requesting MTU 512');
+            _ble.requestMtu(deviceId: deviceId, mtu: 512).then((negotiated) {
+              debugPrint('[BLE] MTU negotiated: $negotiated bytes');
+              _addLog(BleLogOperation.deviceConnected, 'MTU negotiated: $negotiated bytes', deviceId: deviceId);
+            }).catchError((e) {
+              debugPrint('[BLE] MTU request failed: $e');
+            });
           case DeviceConnectionState.connecting:
             _connectionController.add(DeviceConnectionStatus.connecting);
           case DeviceConnectionState.disconnecting:
@@ -117,6 +125,19 @@ class BleService {
         }
       }
       _charCache[deviceId] = charMap;
+
+      // Print all services/characteristics so we can identify OTA notify UUID.
+      for (final svc in services) {
+        debugPrint('[BLE] Service: ${svc.id}');
+        for (final chr in svc.characteristics) {
+          debugPrint('[BLE]   Char: ${chr.id}'
+              ' R:${chr.isReadable}'
+              ' W:${chr.isWritableWithResponse}'
+              ' Wn:${chr.isWritableWithoutResponse}'
+              ' N:${chr.isNotifiable}'
+              ' I:${chr.isIndicatable}');
+        }
+      }
 
       return services.map((service) {
         final characteristics = service.characteristics.map((char) {
@@ -179,10 +200,36 @@ class BleService {
   }
 
   Stream<List<int>> subscribeToCharacteristic(String deviceId, String serviceUuid, String charUuid) {
-    final chr = _lookupChar(deviceId, charUuid);
-    if (chr == null) throw Exception('Characteristic not in cache: $charUuid — call discoverServices first');
+    // Always use QualifiedCharacteristic with the library's subscribe API.
+    // Calling chr.subscribe() on a cached Characteristic object can cause
+    // flutter_reactive_ble to immediately disable notifications on Android.
+    final qc = QualifiedCharacteristic(
+      characteristicId: Uuid.parse(charUuid),
+      serviceId: Uuid.parse(serviceUuid),
+      deviceId: deviceId,
+    );
     _addLog(BleLogOperation.notificationReceived, 'Subscribed to $charUuid', deviceId: deviceId);
-    return chr.subscribe();
+    return _ble.subscribeToCharacteristic(qc);
+  }
+
+  // OTA write with response (for all commands except CHUNK_TX).
+  Future<void> otaWrite(String deviceId, String serviceUuid, String charUuid, List<int> chunk) async {
+    final qc = QualifiedCharacteristic(
+      characteristicId: Uuid.parse(charUuid),
+      serviceId: Uuid.parse(serviceUuid),
+      deviceId: deviceId,
+    );
+    await _ble.writeCharacteristicWithResponse(qc, value: chunk);
+  }
+
+  // OTA write without response (for CHUNK_TX — high-throughput path).
+  Future<void> otaWriteNoRsp(String deviceId, String serviceUuid, String charUuid, List<int> chunk) async {
+    final qc = QualifiedCharacteristic(
+      characteristicId: Uuid.parse(charUuid),
+      serviceId: Uuid.parse(serviceUuid),
+      deviceId: deviceId,
+    );
+    await _ble.writeCharacteristicWithoutResponse(qc, value: chunk);
   }
 
   void _addLog(BleLogOperation operation, String result, {String? deviceId}) {

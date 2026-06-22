@@ -11,6 +11,10 @@ class ScannerBloc extends Bloc<ScannerEvent, ScannerState> {
   final BleRepositoryImpl _repository;
   StreamSubscription<BleDeviceModel>? _deviceSubscription;
   Timer? _scanTimer;
+
+  // Ordered list of device IDs (insertion order = discovery order, stable).
+  final List<String> _deviceOrder = [];
+  // Map for O(1) lookup and in-place updates.
   final Map<String, BleDeviceModel> _deviceMap = {};
 
   ScannerBloc(this._repository) : super(const ScannerState()) {
@@ -44,6 +48,7 @@ class ScannerBloc extends Bloc<ScannerEvent, ScannerState> {
     }
 
     _deviceMap.clear();
+    _deviceOrder.clear();
     emit(state.copyWith(status: ScannerStatus.scanning, devices: []));
     _repository.startScan();
 
@@ -66,8 +71,12 @@ class ScannerBloc extends Bloc<ScannerEvent, ScannerState> {
   }
 
   void _onDeviceDiscovered(ScannerDeviceDiscovered event, Emitter<ScannerState> emit) {
-    _deviceMap[event.device.id] = event.device;
-    emit(state.copyWith(devices: List.from(_deviceMap.values)));
+    final id = event.device.id;
+    final isNew = !_deviceMap.containsKey(id);
+    _deviceMap[id] = event.device;
+    if (isNew) _deviceOrder.add(id);
+    // Emit a new list in stable discovery order; only RSSI/lastSeen change for known devices.
+    emit(state.copyWith(devices: [for (final k in _deviceOrder) _deviceMap[k]!]));
   }
 
   void _onSearchChanged(ScannerSearchChanged event, Emitter<ScannerState> emit) {

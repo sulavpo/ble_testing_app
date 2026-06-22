@@ -1,7 +1,7 @@
 name: nds_ble_app
 description: NDS Test App - BLE Device Scanner and Explorer
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.0+2
 
 environment:
   sdk: ^3.10.3
@@ -40,3 +40,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/HYP-LT-HT.bin
