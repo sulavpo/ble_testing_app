@@ -57,8 +57,6 @@ class _LightControlScreenState extends State<LightControlScreen> {
 
     _notifSub = _charBloc.stream.listen(_onCharState);
 
-    // Send ON immediately so firmware matches the initial UI state.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _sendOnOff(true));
   }
 
   void _onCharState(CharacteristicsState state) {
@@ -93,7 +91,7 @@ class _LightControlScreenState extends State<LightControlScreen> {
       }
       if (cctVal != null && cctVal.length >= 2) {
         final raw = (cctVal[1] << 8 | cctVal[0]).toDouble().clamp(0.0, 65535.0);
-        final newCct = (raw / 65535.0 * (6500 - 2700) + 2700).clamp(2700.0, 6500.0);
+        final newCct = (raw / 65535.0 * (6000 - 2700) + 2700).clamp(2700.0, 6000.0);
         if ((newCct - _cct).abs() > 1) {
           _cct = newCct;
           _logs.insert(0, _LogEntry('Status received: CCT ${newCct.round()}K'));
@@ -135,16 +133,12 @@ class _LightControlScreenState extends State<LightControlScreen> {
     );
   }
 
+  void _forceWrite(String charUuid, List<int> bytes) => _write(charUuid, bytes);
+
   void _sendOnOff(bool on) {
     setState(() => _lightOn = on);
     _write(HypUuid.onOff, [on ? 0x01 : 0x00]);
     _addLog('Light turned ${on ? 'ON' : 'OFF'}');
-  }
-
-  void _sendBrightness(double value) {
-    setState(() => _brightness = value);
-    _write(HypUuid.brightness, [value.round()]);
-    _addLog('Brightness set to ${value.round()}%');
   }
 
   // Firmware: uint16_t deg = data[1] << 8 | data[0]  (little-endian, 0–360)
@@ -154,19 +148,10 @@ class _LightControlScreenState extends State<LightControlScreen> {
   }
 
   // Firmware: uint16_t cct_temp = data[1] << 8 | data[0]  (little-endian, 0–65535)
-  // Map 2700–6500 K → 0–65535
+  // Map 2700–6000 K → 0–65535
   List<int> _cctToBytes(double kelvin) {
-    final raw = ((kelvin - 2700) / (6500 - 2700) * 65535).round().clamp(0, 65535);
+    final raw = ((kelvin - 2700) / (6000 - 2700) * 65535).round().clamp(0, 65535);
     return [raw & 0xFF, (raw >> 8) & 0xFF];
-  }
-
-  void _sendHue(double hue) {
-    setState(() {
-      _hue = hue;
-      _activePreset = null;
-    });
-    _write(HypUuid.rgb, _hueToBytes(hue));
-    _addLog('Hue set to ${hue.round()}°');
   }
 
   void _sendPreset(Color color) {
@@ -177,12 +162,6 @@ class _LightControlScreenState extends State<LightControlScreen> {
     });
     _write(HypUuid.rgb, _hueToBytes(hue));
     _addLog('Preset color → hue ${hue.round()}°');
-  }
-
-  void _sendCct(double kelvin) {
-    setState(() => _cct = kelvin);
-    _write(HypUuid.cct, _cctToBytes(kelvin));
-    _addLog('CCT set to ${kelvin.round()}K');
   }
 
   @override
@@ -300,37 +279,27 @@ class _LightControlScreenState extends State<LightControlScreen> {
                     slider: SliderTheme(
                       data: SliderThemeData(
                         trackHeight: r.h(12),
+                        trackShape: _GradientTrackShape(
+                          trackHeight: r.h(12),
+                          colors: const [
+                            Color(0xFFFF0000), Color(0xFFFFFF00),
+                            Color(0xFF00FF00), Color(0xFF00FFFF),
+                            Color(0xFF0000FF), Color(0xFFFF00FF),
+                            Color(0xFFFF0000),
+                          ],
+                        ),
                         thumbShape: RoundSliderThumbShape(enabledThumbRadius: r.w(10)),
                         overlayShape: RoundSliderOverlayShape(overlayRadius: r.w(16)),
                         activeTrackColor: Colors.transparent,
                         inactiveTrackColor: Colors.transparent,
                         thumbColor: Colors.white,
                       ),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(r.w(6)),
-                            child: Container(
-                              height: r.h(12),
-                              decoration: const BoxDecoration(
-                                gradient: LinearGradient(colors: [
-                                  Color(0xFFFF0000), Color(0xFFFFFF00),
-                                  Color(0xFF00FF00), Color(0xFF00FFFF),
-                                  Color(0xFF0000FF), Color(0xFFFF00FF),
-                                  Color(0xFFFF0000),
-                                ]),
-                              ),
-                            ),
-                          ),
-                          Slider(
-                            value: _hue,
-                            min: 0,
-                            max: 360,
-                            onChanged: _sendHue,
-                            onChangeEnd: _sendHue,
-                          ),
-                        ],
+                      child: Slider(
+                        value: _hue,
+                        min: 0,
+                        max: 360,
+                        onChanged: (v) => setState(() { _hue = v; _activePreset = null; }),
+                        onChangeEnd: (v) { setState(() { _hue = v; _activePreset = null; }); _forceWrite(HypUuid.rgb, _hueToBytes(v)); _addLog('Hue set to ${v.round()}°'); },
                       ),
                     ),
                   ),
@@ -344,36 +313,26 @@ class _LightControlScreenState extends State<LightControlScreen> {
                     slider: SliderTheme(
                       data: SliderThemeData(
                         trackHeight: r.h(12),
+                        trackShape: _GradientTrackShape(
+                          trackHeight: r.h(12),
+                          colors: const [
+                            Color(0xFFFF9329), // 2700K warm
+                            Color(0xFFFFFFFF), // 4000K neutral
+                            Color(0xFFCAE8FF), // 6000K cool
+                          ],
+                        ),
                         thumbShape: RoundSliderThumbShape(enabledThumbRadius: r.w(10)),
                         overlayShape: RoundSliderOverlayShape(overlayRadius: r.w(16)),
                         activeTrackColor: Colors.transparent,
                         inactiveTrackColor: Colors.transparent,
                         thumbColor: Colors.white,
                       ),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(r.w(6)),
-                            child: Container(
-                              height: r.h(12),
-                              decoration: const BoxDecoration(
-                                gradient: LinearGradient(colors: [
-                                  Color(0xFFFF9329), // 2700K warm
-                                  Color(0xFFFFFFFF), // 4000K neutral
-                                  Color(0xFFCAE8FF), // 6500K cool
-                                ]),
-                              ),
-                            ),
-                          ),
-                          Slider(
-                            value: _cct,
-                            min: 2700,
-                            max: 6500,
-                            onChanged: _sendCct,
-                            onChangeEnd: _sendCct,
-                          ),
-                        ],
+                      child: Slider(
+                        value: _cct,
+                        min: 2700,
+                        max: 6000,
+                        onChanged: (v) => setState(() => _cct = v),
+                        onChangeEnd: (v) { setState(() => _cct = v); _forceWrite(HypUuid.cct, _cctToBytes(v)); _addLog('CCT set to ${v.round()}K'); },
                       ),
                     ),
                     bottomLabel: Row(
@@ -381,7 +340,7 @@ class _LightControlScreenState extends State<LightControlScreen> {
                       children: [
                         Text('Warm White\n2700K', style: TextStyle(color: Colors.grey, fontSize: r.sp(9)), textAlign: TextAlign.left),
                         Text('Neutral White\n4000K', style: TextStyle(color: Colors.grey, fontSize: r.sp(9)), textAlign: TextAlign.center),
-                        Text('Cool White\n6500K', style: TextStyle(color: Colors.grey, fontSize: r.sp(9)), textAlign: TextAlign.right),
+                        Text('Cool White\n6000K', style: TextStyle(color: Colors.grey, fontSize: r.sp(9)), textAlign: TextAlign.right),
                       ],
                     ),
                   ),
@@ -405,8 +364,8 @@ class _LightControlScreenState extends State<LightControlScreen> {
                         value: _brightness,
                         min: 0,
                         max: 100,
-                        onChanged: _sendBrightness,
-                        onChangeEnd: _sendBrightness,
+                        onChanged: (v) => setState(() => _brightness = v),
+                        onChangeEnd: (v) { setState(() => _brightness = v); _forceWrite(HypUuid.brightness, [v.round()]); _addLog('Brightness set to ${v.round()}%'); },
                       ),
                     ),
                     bottomLabel: Row(
@@ -623,6 +582,48 @@ class _PowerButton extends StatelessWidget {
           style: TextStyle(color: Colors.white, fontSize: r.sp(13), fontWeight: FontWeight.bold),
         ),
       ),
+    );
+  }
+}
+
+// ── Gradient Track Shape ──────────────────────────────────────────────────────
+
+class _GradientTrackShape extends SliderTrackShape {
+  final List<Color> colors;
+  final double trackHeight;
+  const _GradientTrackShape({required this.colors, required this.trackHeight});
+
+  @override
+  Rect getPreferredRect({
+    required RenderBox parentBox,
+    Offset offset = Offset.zero,
+    required SliderThemeData sliderTheme,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    final double trackTop = offset.dy + (parentBox.size.height - trackHeight) / 2;
+    return Rect.fromLTWH(offset.dx, trackTop, parentBox.size.width, trackHeight);
+  }
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+    required TextDirection textDirection,
+  }) {
+    final rect = getPreferredRect(parentBox: parentBox, offset: offset, sliderTheme: sliderTheme);
+    final paint = Paint()
+      ..shader = LinearGradient(colors: colors).createShader(rect);
+    context.canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(6)),
+      paint,
     );
   }
 }
