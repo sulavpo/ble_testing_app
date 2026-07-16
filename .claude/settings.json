@@ -1,7 +1,15 @@
 {
   "permissions": {
     "allow": [
-      "Bash(/Users/nepaldigitalsystem/fvm/versions/3.38.4/bin/flutter build *)"
+      "Bash(/Users/nepaldigitalsystem/fvm/versions/3.38.4/bin/flutter build *)",
+      "Bash(cp \"/Users/nepaldigitalsystem/Desktop/work/nds_ble_app/HYP-LT-HT 2.bin\" \"/Users/nepaldigitalsystem/Desktop/work/nds_ble_app/assets/HYP-LT-HT.bin\")",
+      "Bash(md5 \"/Users/nepaldigitalsystem/Desktop/work/nds_ble_app/assets/HYP-LT-HT.bin\")",
+      "Bash(md5 \"/Users/nepaldigitalsystem/Desktop/work/nds_ble_app/HYP-LT-HT 2.bin\")",
+      "Bash(shasum -a 256 \"/Users/nepaldigitalsystem/Desktop/work/nds_ble_app/assets/HYP-LT-HT.bin\")",
+      "Bash(shasum -a 256 \"/Users/nepaldigitalsystem/Desktop/work/nds_ble_app/HYP-LT-HT 2.bin\")"
+    ],
+    "additionalDirectories": [
+      "/Users/nepaldigitalsystem/Desktop/work/nds_ble_app"
     ]
   }
 }
