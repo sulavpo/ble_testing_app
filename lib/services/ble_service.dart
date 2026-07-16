@@ -71,7 +71,15 @@ class BleService {
           case DeviceConnectionState.connected:
             _connectionController.add(DeviceConnectionStatus.connected);
             _addLog(BleLogOperation.deviceConnected, 'Connected to $deviceId', deviceId: deviceId);
-            debugPrint('[BLE] Connected to $deviceId — requesting MTU 512');
+            debugPrint('[BLE] Connected to $deviceId — requesting high performance + MTU 512');
+            _ble.requestConnectionPriority(
+              deviceId: deviceId,
+              priority: ConnectionPriority.highPerformance,
+            ).then((_) {
+              debugPrint('[BLE] Connection priority: highPerformance');
+            }).catchError((e) {
+              debugPrint('[BLE] Connection priority request failed: $e');
+            });
             _ble.requestMtu(deviceId: deviceId, mtu: 512).then((negotiated) {
               debugPrint('[BLE] MTU negotiated: $negotiated bytes');
               _addLog(BleLogOperation.deviceConnected, 'MTU negotiated: $negotiated bytes', deviceId: deviceId);

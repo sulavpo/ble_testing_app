@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(/Users/nepaldigitalsystem/fvm/versions/3.38.4/bin/flutter build *)"
+    ]
+  }
+}

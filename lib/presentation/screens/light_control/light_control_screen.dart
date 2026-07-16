@@ -112,7 +112,7 @@ class _LightControlScreenState extends State<LightControlScreen> {
           _logs.insert(0, _LogEntry('Status received: CCT ${newCct.round()}K'));
         }
       }
-      if (_logs.length > 20) _logs.length = 20;
+      if (_logs.length > 500) _logs.length = 500;
     });
   }
 
@@ -129,9 +129,10 @@ class _LightControlScreenState extends State<LightControlScreen> {
   String get _deviceId => _deviceBloc.state.device?.id ?? '';
 
   void _addLog(String message) {
+    debugPrint('[LOG] $message');
     setState(() {
       _logs.insert(0, _LogEntry(message));
-      if (_logs.length > 20) _logs.removeLast();
+      if (_logs.length > 500) _logs.removeLast();
     });
   }
 
@@ -176,13 +177,14 @@ class _LightControlScreenState extends State<LightControlScreen> {
   static const _otaCmdBlockInfo       = 0x04;
   static const _otaCmdChunkTx         = 0x05;
   static const _otaCmdBlockCheck      = 0x06;
-  static const _otaCmdBlockComplete   = 0x08;
+  static const _otaCmdBlockComplete   = 0x07;
+  static const _otaCmdChunkRetransmit = 0x08;
   static const _otaCmdVerify          = 0x09;
   static const _otaCmdApply           = 0x0A;
   static const _otaCmdRestart         = 0x0B;
 
-  static const _otaBlockSize  = 4096;  // bytes per block
-  static const _otaChunkPayload = 500; // data bytes per chunk (5-byte header + 500 = 505, fits MTU 512)
+  static const _otaBlockSize  = 8192;  // bytes per block
+  static const _otaChunkPayload = 504; // data bytes per chunk (5-byte header + 504 = 509, fits MTU 512 − 3 ATT overhead)
 
   // Encode a uint16 as little-endian bytes.
   static List<int> _u16le(int v) => [v & 0xFF, (v >> 8) & 0xFF];
@@ -190,8 +192,15 @@ class _LightControlScreenState extends State<LightControlScreen> {
   static List<int> _u32le(int v) => [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
 
   Future<void> _otaCmd(BleRepositoryImpl repo, String deviceId, List<int> payload) async {
-    debugPrint('[OTA] >> CMD 0x${payload[0].toRadixString(16).padLeft(2,'0')} (${payload.length} bytes)');
+    debugPrint('[OTA ${_ts()}] >> CMD 0x${payload[0].toRadixString(16).padLeft(2,'0')} (${payload.length} bytes)');
     await repo.otaWrite(deviceId, OtaUuid.service, OtaUuid.write, payload);
+    debugPrint('[OTA ${_ts()}] << CMD 0x${payload[0].toRadixString(16).padLeft(2,'0')} done');
+  }
+
+
+  static String _ts() {
+    final now = DateTime.now();
+    return '${now.hour.toString().padLeft(2,'0')}:${now.minute.toString().padLeft(2,'0')}:${now.second.toString().padLeft(2,'0')}.${now.millisecond.toString().padLeft(3,'0')}';
   }
 
   Future<void> _sendOta() async {
@@ -199,42 +208,43 @@ class _LightControlScreenState extends State<LightControlScreen> {
     final deviceId = _deviceId;
     if (deviceId.isEmpty) return;
     setState(() { _otaRunning = true; _otaProgress = 0; _otaStatus = 'Loading firmware...'; });
-    debugPrint('[OTA] ── Starting OTA ──────────────────────────────');
+    debugPrint('[OTA ${_ts()}] ── Starting OTA ──────────────────────────────');
+    _addLog('[OTA] Starting OTA update...');
     try {
       // Load firmware
       final data = await DefaultAssetBundle.of(context).load('assets/HYP-LT-HT.bin');
       final bytes = data.buffer.asUint8List();
       final fwSize = bytes.length;
-      debugPrint('[OTA] Firmware: $fwSize bytes');
+      debugPrint('[OTA ${_ts()}] Firmware: $fwSize bytes');
+      _addLog('[OTA] Firmware: $fwSize bytes');
 
       // Compute SHA-256
       setState(() => _otaStatus = 'Computing SHA-256...');
       final sha = await _computeSha256(bytes);
-      debugPrint('[OTA] SHA-256: ${sha.map((b) => b.toRadixString(16).padLeft(2,'0')).join()}');
+      debugPrint('[OTA ${_ts()}] SHA-256: ${sha.map((b) => b.toRadixString(16).padLeft(2,'0')).join()}');
 
       final repo = getIt<BleRepositoryImpl>();
 
       // ── 1. BEGIN ──────────────────────────────────────────────────────────
       setState(() => _otaStatus = 'Sending BEGIN...');
       await _otaCmd(repo, deviceId, [_otaCmdBegin]);
-      debugPrint('[OTA] BEGIN ok');
+      _addLog('[OTA] BEGIN ok');
 
       // ── 2. METADATA: cmd(1) + ver(4) + size(4) + sha256(32) = 41 bytes ──
-      // Version v1.0.1 packed: [major:5][minor:5][patch:6]
-      // Send v1.0.1 (strictly newer than v1.0.0 running on device)
+      // ver is packed as uint16 [major:5][minor:5][patch:6], zero-extended to uint32 LE
       const fwMajor = 1, fwMinor = 0, fwPatch = 1;
-      final fwVer = (fwMajor << 11) | (fwMinor << 6) | fwPatch;
+      final fwVer = (fwMajor << 11) | (fwMinor << 6) | fwPatch; // uint16 value
       setState(() => _otaStatus = 'Sending METADATA...');
       final metaPayload = [_otaCmdMetadata, ..._u32le(fwVer), ..._u32le(fwSize), ...sha];
       await _otaCmd(repo, deviceId, metaPayload);
-      debugPrint('[OTA] METADATA ok');
+      _addLog('[OTA] METADATA ok');
 
       // ── 3. TRANSACTION INFO ───────────────────────────────────────────────
       final totalBlocks = (fwSize + _otaBlockSize - 1) ~/ _otaBlockSize;
       final txnPayload = [_otaCmdTransactionInfo, ..._u32le(totalBlocks), ..._u32le(_otaBlockSize), ..._u16le(_otaChunkPayload)];
       setState(() => _otaStatus = 'Sending TRANSACTION INFO ($totalBlocks blocks)...');
       await _otaCmd(repo, deviceId, txnPayload);
-      debugPrint('[OTA] TRANSACTION INFO ok — $totalBlocks blocks');
+      _addLog('[OTA] TNX_INFO ok — $totalBlocks blocks');
 
       // ── 4. Blocks loop ────────────────────────────────────────────────────
       int bytesWritten = 0;
@@ -249,29 +259,52 @@ class _LightControlScreenState extends State<LightControlScreen> {
         // 4a. BLOCK_INFO
         final blkInfoPayload = [_otaCmdBlockInfo, ..._u32le(blk), ..._u16le(chunkCount), ..._u16le(_otaChunkPayload)];
         await _otaCmd(repo, deviceId, blkInfoPayload);
-        debugPrint('[OTA] Block $blk/$totalBlocks — $chunkCount chunks');
+        _addLog('[OTA] BLOCK_INFO blk=$blk chunks=$chunkCount');
+        debugPrint('[OTA ${_ts()}] Block $blk/$totalBlocks — $chunkCount chunks — sending chunks...');
 
-        // 4b. Send chunks (write-without-response for throughput)
-        Future<void> sendChunks(List<int> chunkIndices) async {
-          for (final ci in chunkIndices) {
+        // 4b. Send chunks sequentially (write-without-response for throughput)
+        for (int ci = 0; ci < chunkCount; ci++) {
+          final cOffset = ci * _otaChunkPayload;
+          final cEnd = (cOffset + _otaChunkPayload).clamp(0, blkSize);
+          final cData = blkData.sublist(cOffset, cEnd);
+          final chunkPayload = [_otaCmdChunkTx, ..._u16le(ci), ..._u16le(cData.length), ...cData];
+          await repo.otaWriteNoRsp(deviceId, OtaUuid.service, OtaUuid.write, chunkPayload);
+        }
+        debugPrint('[OTA ${_ts()}] Block $blk — chunks done, waiting flush...');
+        // Wait for no-rsp chunks to flush through BLE stack before BLOCK_CHECK.
+        await Future.delayed(const Duration(milliseconds: 100));
+        debugPrint('[OTA ${_ts()}] Block $blk — flush done, sending BLOCK_CHECK...');
+
+        // 4c. BLOCK_CHECK — write command, then READ bitmap response
+        // Firmware does NOT call rsp_simple for BLOCK_CHECK — it only sets s_rsp[].
+        // Client must do a GATT read to retrieve the bitmap.
+        await _otaCmd(repo, deviceId, [_otaCmdBlockCheck]);
+        await Future.delayed(const Duration(milliseconds: 100));
+        final bitmap = await repo.readCharacteristic(deviceId, OtaUuid.service, OtaUuid.write);
+        _addLog('[OTA] BLOCK_CHECK bitmap: ${bitmap.map((b) => '0x${b.toRadixString(16).padLeft(2,'0')}').join(' ')}');
+        debugPrint('[OTA ${_ts()}] BLOCK_CHECK bitmap: $bitmap');
+
+        // Parse missing chunks: bitmap[0]=cmd echo, bitmap[1..chunkCount] 0xFF=ok 0x00=missing
+        final missing = <int>[];
+        for (int ci = 0; ci < chunkCount; ci++) {
+          final idx = 1 + ci;
+          if (idx >= bitmap.length || bitmap[idx] != 0xFF) missing.add(ci);
+        }
+
+        // 4d. Retransmit missing chunks sequentially
+        if (missing.isNotEmpty) {
+          _addLog('[OTA] Retransmitting ${missing.length} missing chunks: $missing');
+          debugPrint('[OTA ${_ts()}] Retransmitting missing chunks: $missing');
+          for (final ci in missing) {
             final cOffset = ci * _otaChunkPayload;
             final cEnd = (cOffset + _otaChunkPayload).clamp(0, blkSize);
             final cData = blkData.sublist(cOffset, cEnd);
-            final chunkPayload = [_otaCmdChunkTx, ..._u16le(ci), ..._u16le(cData.length), ...cData];
-            await repo.otaWriteNoRsp(deviceId, OtaUuid.service, OtaUuid.write, chunkPayload);
+            final retxPayload = [_otaCmdChunkRetransmit, ..._u16le(ci), ..._u16le(cData.length), ...cData];
+            await repo.otaWriteNoRsp(deviceId, OtaUuid.service, OtaUuid.write, retxPayload);
           }
         }
 
-        await sendChunks(List.generate(chunkCount, (i) => i));
-        // Wait for all no-rsp chunks to be processed before BLOCK_CHECK.
-        await Future.delayed(const Duration(seconds: 1));
-
-        // 4c. BLOCK_CHECK
-        await _otaCmd(repo, deviceId, [_otaCmdBlockCheck]);
-        // Give firmware time to process BLOCK_CHECK before BLOCK_COMPLETE arrives.
-        await Future.delayed(const Duration(seconds: 1));
-
-        // 4d. BLOCK_COMPLETE
+        // 4e. BLOCK_COMPLETE
         await _otaCmd(repo, deviceId, [_otaCmdBlockComplete]);
         bytesWritten += blkSize;
 
@@ -280,21 +313,23 @@ class _LightControlScreenState extends State<LightControlScreen> {
           _otaProgress = progress;
           _otaStatus = 'Block ${blk + 1}/$totalBlocks — ${(progress * 100).toStringAsFixed(1)}%';
         });
-        debugPrint('[OTA] Block $blk complete — $bytesWritten/$fwSize bytes');
+        _addLog('[OTA] Block ${blk+1}/$totalBlocks complete — $bytesWritten/$fwSize bytes');
+        debugPrint('[OTA ${_ts()}] Block $blk complete — $bytesWritten/$fwSize bytes');
       }
 
       // ── 5. VERIFY ─────────────────────────────────────────────────────────
       setState(() => _otaStatus = 'Verifying...');
       await _otaCmd(repo, deviceId, [_otaCmdVerify]);
-      debugPrint('[OTA] VERIFY ok');
+      _addLog('[OTA] VERIFY ok');
 
       // ── 6. APPLY ──────────────────────────────────────────────────────────
       setState(() => _otaStatus = 'Applying...');
       await _otaCmd(repo, deviceId, [_otaCmdApply]);
-      debugPrint('[OTA] APPLY ok');
+      _addLog('[OTA] APPLY ok');
 
       // ── 7. RESTART ────────────────────────────────────────────────────────
       await _otaCmd(repo, deviceId, [_otaCmdRestart]);
+      _addLog('[OTA] RESTART sent — device rebooting');
       debugPrint('[OTA] RESTART sent — device will reboot');
       setState(() { _otaStatus = 'OTA complete — device rebooting'; _otaProgress = 1.0; });
       _addLog('OTA complete — device rebooting');
@@ -532,7 +567,7 @@ class _LightControlScreenState extends State<LightControlScreen> {
             SizedBox(height: r.h(12)),
 
             // Log Window
-            _LogWindow(logs: _logs),
+            _LogWindow(logs: _logs, onClear: () => setState(() => _logs.clear())),
 
             SizedBox(height: r.h(12)),
 
@@ -900,13 +935,42 @@ class _GradientTrackShape extends SliderTrackShape {
 
 // ── Log Window ────────────────────────────────────────────────────────────────
 
-class _LogWindow extends StatelessWidget {
+class _LogWindow extends StatefulWidget {
   final List<_LogEntry> logs;
-  const _LogWindow({required this.logs});
+  final VoidCallback onClear;
+  const _LogWindow({required this.logs, required this.onClear});
+
+  @override
+  State<_LogWindow> createState() => _LogWindowState();
+}
+
+class _LogWindowState extends State<_LogWindow> {
+  bool _expanded = false;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(_LogWindow old) {
+    super.didUpdateWidget(old);
+    // Auto-scroll to top (newest entry) when new logs arrive while expanded.
+    if (_expanded && widget.logs.length != old.logs.length) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) _scroll.jumpTo(0);
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final r = Responsive.of(context);
+    final collapsedH = r.h(100);
+    final expandedH = r.h(320);
+
     return Container(
       decoration: BoxDecoration(
         color: const Color(0xFF1A1A1A),
@@ -917,38 +981,61 @@ class _LogWindow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(width: r.w(4), height: r.h(14), color: Colors.blueAccent),
-              SizedBox(width: r.w(8)),
-              Text('LOG WINDOW', style: TextStyle(color: Colors.grey, fontSize: r.sp(10), fontWeight: FontWeight.bold, letterSpacing: 1.5)),
-              const Spacer(),
-              Text('OPERATION LOG', style: TextStyle(color: Colors.grey.shade600, fontSize: r.sp(9))),
-            ],
+          // Header row — tap anywhere to toggle
+          GestureDetector(
+            onTap: () => setState(() => _expanded = !_expanded),
+            behavior: HitTestBehavior.opaque,
+            child: Row(
+              children: [
+                Container(width: r.w(4), height: r.h(14), color: Colors.blueAccent),
+                SizedBox(width: r.w(8)),
+                Text('LOG WINDOW',
+                    style: TextStyle(color: Colors.grey, fontSize: r.sp(10), fontWeight: FontWeight.bold, letterSpacing: 1.5)),
+                const Spacer(),
+                Text('${widget.logs.length} entries',
+                    style: TextStyle(color: Colors.grey.shade600, fontSize: r.sp(9))),
+                SizedBox(width: r.w(8)),
+                GestureDetector(
+                  onTap: widget.onClear,
+                  child: Icon(Icons.delete_outline, color: Colors.redAccent.withValues(alpha: 0.7), size: r.w(16)),
+                ),
+                SizedBox(width: r.w(8)),
+                Icon(
+                  _expanded ? Icons.expand_less : Icons.expand_more,
+                  color: Colors.grey,
+                  size: r.w(18),
+                ),
+              ],
+            ),
           ),
           SizedBox(height: r.h(8)),
-          Container(
-            height: r.h(100),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeInOut,
+            height: _expanded ? expandedH : collapsedH,
             decoration: BoxDecoration(
               color: const Color(0xFF0D0D0D),
               borderRadius: BorderRadius.circular(r.w(6)),
             ),
             padding: EdgeInsets.all(r.w(8)),
-            child: logs.isEmpty
-                ? Text('Waiting for operations...', style: TextStyle(color: Colors.grey, fontSize: r.sp(11), fontStyle: FontStyle.italic))
+            child: widget.logs.isEmpty
+                ? Text('Waiting for operations...',
+                    style: TextStyle(color: Colors.grey, fontSize: r.sp(11), fontStyle: FontStyle.italic))
                 : ListView.builder(
-                    itemCount: logs.length,
+                    controller: _scroll,
+                    itemCount: widget.logs.length,
                     itemBuilder: (_, i) {
-                      final entry = logs[i];
+                      final entry = widget.logs[i];
                       final ts = entry.time;
                       final time =
-                          '[${ts.hour.toString().padLeft(2, '0')}:${ts.minute.toString().padLeft(2, '0')}:${ts.second.toString().padLeft(2, '0')} ${ts.hour < 12 ? 'AM' : 'PM'}]';
+                          '[${ts.hour.toString().padLeft(2, '0')}:${ts.minute.toString().padLeft(2, '0')}:${ts.second.toString().padLeft(2, '0')}]';
+                      final isOta = entry.message.contains('[OTA]');
                       return Padding(
                         padding: EdgeInsets.only(bottom: r.h(2)),
                         child: Text(
                           '$time ${entry.message}',
                           style: TextStyle(
-                            color: Colors.greenAccent,
+                            color: isOta ? Colors.amberAccent : Colors.greenAccent,
                             fontSize: r.sp(10),
                             fontFamily: 'monospace',
                           ),
