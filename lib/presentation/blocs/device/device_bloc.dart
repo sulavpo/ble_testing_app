@@ -4,13 +4,14 @@ import 'package:equatable/equatable.dart';
 import '../../../data/models/ble_device_model.dart';
 import '../../../data/models/ble_service_model.dart';
 import '../../../data/repositories/ble_repository_impl.dart';
+import '../../../services/ble_service.dart';
 
 part 'device_event.dart';
 part 'device_state.dart';
 
 class DeviceBloc extends Bloc<DeviceEvent, DeviceState> {
   final BleRepositoryImpl _repository;
-  StreamSubscription<DeviceConnectionStatus>? _connectionSubscription;
+  StreamSubscription<DeviceConnectionUpdate>? _connectionSubscription;
 
   DeviceBloc(this._repository) : super(const DeviceState()) {
     on<DeviceConnectRequested>(_onConnect);
@@ -28,8 +29,11 @@ class DeviceBloc extends Bloc<DeviceEvent, DeviceState> {
     ));
 
     _connectionSubscription?.cancel();
-    _connectionSubscription = _repository.connectionStream.listen((status) {
-      if (!isClosed) add(DeviceConnectionStateUpdated(status));
+    // Filter stream to only updates for this device.
+    _connectionSubscription = _repository.connectionStream
+        .where((u) => u.deviceId == event.device.id)
+        .listen((update) {
+      if (!isClosed) add(DeviceConnectionStateUpdated(update.status));
     });
 
     try {

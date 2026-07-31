@@ -24,6 +24,8 @@ class ScannerBloc extends Bloc<ScannerEvent, ScannerState> {
     on<ScannerDeviceDiscovered>(_onDeviceDiscovered);
     on<ScannerSearchChanged>(_onSearchChanged);
     on<ScannerRefreshRequested>(_onRefresh);
+    on<ScannerDeviceToggleSelected>(_onToggleSelected);
+    on<ScannerSelectionCleared>(_onSelectionCleared);
   }
 
   Future<void> _onPermissionRequested(
@@ -87,6 +89,21 @@ class ScannerBloc extends Bloc<ScannerEvent, ScannerState> {
     if (state.isScanning) add(ScannerStopRequested());
     await Future.delayed(const Duration(milliseconds: 300));
     add(ScannerStartRequested());
+  }
+
+  void _onToggleSelected(ScannerDeviceToggleSelected event, Emitter<ScannerState> emit) {
+    final id = event.device.id;
+    final current = Set<String>.from(state.selectedDeviceIds);
+    if (current.contains(id)) {
+      current.remove(id);
+    } else if (current.length < ScannerState.maxSelection) {
+      current.add(id);
+    }
+    emit(state.copyWith(selectedDeviceIds: current));
+  }
+
+  void _onSelectionCleared(ScannerSelectionCleared event, Emitter<ScannerState> emit) {
+    emit(state.copyWith(selectedDeviceIds: {}));
   }
 
   @override

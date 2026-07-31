@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter_reactive_ble/flutter_reactive_ble.dart';
 import '../../services/ble_service.dart';
 import '../../services/permission_service.dart';
 import '../models/ble_device_model.dart';
@@ -12,7 +13,7 @@ class BleRepositoryImpl {
   BleRepositoryImpl(this._bleService, this._permissionService);
 
   Stream<BleDeviceModel> get deviceStream => _bleService.deviceStream;
-  Stream<DeviceConnectionStatus> get connectionStream => _bleService.connectionStream;
+  Stream<DeviceConnectionUpdate> get connectionStream => _bleService.connectionStream;
   Stream<BleLogModel> get logStream => _bleService.logStream;
 
   Future<bool> requestPermissions() => _permissionService.requestBlePermissions();
@@ -24,6 +25,8 @@ class BleRepositoryImpl {
 
   Future<void> connectToDevice(String deviceId) => _bleService.connectToDevice(deviceId);
   void disconnect() => _bleService.disconnect();
+  Future<void> disconnectDevice(String deviceId) => _bleService.disconnectDevice(deviceId);
+  Future<void> disconnectAll() => _bleService.disconnectAll();
 
   Future<List<BleServiceModel>> discoverServices(String deviceId) =>
       _bleService.discoverServices(deviceId);
@@ -50,4 +53,7 @@ class BleRepositoryImpl {
 
   Future<void> otaWriteNoRsp(String deviceId, String serviceUuid, String charUuid, List<int> chunk) =>
       _bleService.otaWriteNoRsp(deviceId, serviceUuid, charUuid, chunk);
+
+  Future<void> setConnectionPriority(String deviceId, ConnectionPriority priority) =>
+      _bleService.setConnectionPriority(deviceId, priority);
 }

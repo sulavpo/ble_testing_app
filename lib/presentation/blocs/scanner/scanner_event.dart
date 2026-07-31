@@ -21,3 +21,12 @@ class ScannerSearchChanged extends ScannerEvent {
   List<Object?> get props => [query];
 }
 class ScannerRefreshRequested extends ScannerEvent {}
+
+// Multi-select events
+class ScannerDeviceToggleSelected extends ScannerEvent {
+  final BleDeviceModel device;
+  ScannerDeviceToggleSelected(this.device);
+  @override
+  List<Object?> get props => [device.id];
+}
+class ScannerSelectionCleared extends ScannerEvent {}
