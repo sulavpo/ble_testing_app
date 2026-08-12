@@ -52,6 +52,10 @@ class _LightControlScreenState extends State<LightControlScreen> {
   bool _otaRunning = false;
   double _otaProgress = 0;
   String _otaStatus = '';
+  int _fwMajor = 1, _fwMinor = 0, _fwPatch = 1;
+  final _fwMajorCtrl = TextEditingController(text: '1');
+  final _fwMinorCtrl = TextEditingController(text: '0');
+  final _fwPatchCtrl  = TextEditingController(text: '1');
 
   final List<_LogEntry> _logs = [];
 
@@ -118,6 +122,9 @@ class _LightControlScreenState extends State<LightControlScreen> {
 
   @override
   void dispose() {
+    _fwMajorCtrl.dispose();
+    _fwMinorCtrl.dispose();
+    _fwPatchCtrl.dispose();
     _notifSub?.cancel();
     _deviceBloc.add(DeviceDisconnectRequested());
     _charBloc.add(CharacteristicsReset());
@@ -178,7 +185,6 @@ class _LightControlScreenState extends State<LightControlScreen> {
   static const _otaCmdChunkTx         = 0x05;
   static const _otaCmdBlockCheck      = 0x06;
   static const _otaCmdBlockComplete   = 0x07;
-  static const _otaCmdChunkRetransmit = 0x08;
   static const _otaCmdVerify          = 0x09;
   static const _otaCmdApply           = 0x0A;
   static const _otaCmdRestart         = 0x0B;
@@ -232,12 +238,12 @@ class _LightControlScreenState extends State<LightControlScreen> {
 
       // ── 2. METADATA: cmd(1) + ver(4) + size(4) + sha256(32) = 41 bytes ──
       // ver is packed as uint16 [major:5][minor:5][patch:6], zero-extended to uint32 LE
-      const fwMajor = 1, fwMinor = 0, fwPatch = 1;
-      final fwVer = (fwMajor << 11) | (fwMinor << 6) | fwPatch; // uint16 value
+      final fwVer = (_fwMajor << 11) | (_fwMinor << 6) | _fwPatch;
+      debugPrint('[OTA ${_ts()}] METADATA version: $_fwMajor.$_fwMinor.$_fwPatch (packed=0x${fwVer.toRadixString(16).padLeft(4,'0')}, u32le=${_u32le(fwVer).map((b) => '0x${b.toRadixString(16).padLeft(2,'0')}').join(' ')})');
       setState(() => _otaStatus = 'Sending METADATA...');
       final metaPayload = [_otaCmdMetadata, ..._u32le(fwVer), ..._u32le(fwSize), ...sha];
       await _otaCmd(repo, deviceId, metaPayload);
-      _addLog('[OTA] METADATA ok');
+      _addLog('[OTA] METADATA ok — version $_fwMajor.$_fwMinor.$_fwPatch (0x${fwVer.toRadixString(16).padLeft(4,'0')})');
 
       // ── 3. TRANSACTION INFO ───────────────────────────────────────────────
       final totalBlocks = (fwSize + _otaBlockSize - 1) ~/ _otaBlockSize;
@@ -284,27 +290,7 @@ class _LightControlScreenState extends State<LightControlScreen> {
         _addLog('[OTA] BLOCK_CHECK bitmap: ${bitmap.map((b) => '0x${b.toRadixString(16).padLeft(2,'0')}').join(' ')}');
         debugPrint('[OTA ${_ts()}] BLOCK_CHECK bitmap: $bitmap');
 
-        // Parse missing chunks: bitmap[0]=cmd echo, bitmap[1..chunkCount] 0xFF=ok 0x00=missing
-        final missing = <int>[];
-        for (int ci = 0; ci < chunkCount; ci++) {
-          final idx = 1 + ci;
-          if (idx >= bitmap.length || bitmap[idx] != 0xFF) missing.add(ci);
-        }
-
-        // 4d. Retransmit missing chunks sequentially
-        if (missing.isNotEmpty) {
-          _addLog('[OTA] Retransmitting ${missing.length} missing chunks: $missing');
-          debugPrint('[OTA ${_ts()}] Retransmitting missing chunks: $missing');
-          for (final ci in missing) {
-            final cOffset = ci * _otaChunkPayload;
-            final cEnd = (cOffset + _otaChunkPayload).clamp(0, blkSize);
-            final cData = blkData.sublist(cOffset, cEnd);
-            final retxPayload = [_otaCmdChunkRetransmit, ..._u16le(ci), ..._u16le(cData.length), ...cData];
-            await repo.otaWriteNoRsp(deviceId, OtaUuid.service, OtaUuid.write, retxPayload);
-          }
-        }
-
-        // 4e. BLOCK_COMPLETE
+        // 4d. BLOCK_COMPLETE
         await _otaCmd(repo, deviceId, [_otaCmdBlockComplete]);
         bytesWritten += blkSize;
 
@@ -524,6 +510,63 @@ class _LightControlScreenState extends State<LightControlScreen> {
                   Text(
                     'Firmware: HYP-LT-HT.bin',
                     style: TextStyle(color: Colors.white70, fontSize: r.sp(12)),
+                  ),
+                  SizedBox(height: r.h(10)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text('FW Version', style: TextStyle(color: Colors.white54, fontSize: r.sp(11), letterSpacing: 0.5)),
+                      Text(
+                        '0x${((_fwMajor << 11) | (_fwMinor << 6) | _fwPatch).toRadixString(16).padLeft(4, '0')}',
+                        style: TextStyle(color: Colors.white24, fontSize: r.sp(11), fontFamily: 'monospace'),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: r.h(6)),
+                  Row(
+                    children: [
+                      for (final t in [
+                        (_fwMajorCtrl, 'Major', (String v) => setState(() => _fwMajor = int.tryParse(v) ?? _fwMajor)),
+                        (_fwMinorCtrl, 'Minor', (String v) => setState(() => _fwMinor = int.tryParse(v) ?? _fwMinor)),
+                        (_fwPatchCtrl, 'Patch', (String v) => setState(() => _fwPatch  = int.tryParse(v) ?? _fwPatch)),
+                      ]) ...[
+                        Expanded(
+                          child: TextField(
+                            controller: t.$1,
+                            enabled: !_otaRunning,
+                            keyboardType: TextInputType.number,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.white, fontSize: r.sp(14), fontWeight: FontWeight.w600),
+                            decoration: InputDecoration(
+                              labelText: t.$2,
+                              labelStyle: TextStyle(color: Colors.white38, fontSize: r.sp(10)),
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: r.w(8), vertical: r.h(10)),
+                              filled: true,
+                              fillColor: Colors.white.withAlpha(10),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(r.w(8)),
+                                borderSide: const BorderSide(color: Colors.white24),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(r.w(8)),
+                                borderSide: const BorderSide(color: Colors.blueAccent, width: 1.5),
+                              ),
+                              disabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(r.w(8)),
+                                borderSide: const BorderSide(color: Colors.white12),
+                              ),
+                            ),
+                            onChanged: t.$3,
+                          ),
+                        ),
+                        if (t.$2 != 'Patch')
+                          Padding(
+                            padding: EdgeInsets.symmetric(horizontal: r.w(6)),
+                            child: Text('.', style: TextStyle(color: Colors.white54, fontSize: r.sp(20), height: 1.2)),
+                          ),
+                      ],
+                    ],
                   ),
                   SizedBox(height: r.h(10)),
                   if (_otaRunning || _otaProgress > 0) ...[

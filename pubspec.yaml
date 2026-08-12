@@ -1,7 +1,7 @@
 name: nds_ble_app
 description: NDS Test App - BLE Device Scanner and Explorer
 publish_to: 'none'
-version: 1.0.0+16
+version: 1.0.0+20
 
 environment:
   sdk: ^3.10.3

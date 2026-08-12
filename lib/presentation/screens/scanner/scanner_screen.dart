@@ -7,7 +7,7 @@ import '../../widgets/scanner/device_list_item.dart';
 import '../../widgets/scanner/scanning_animation.dart';
 import '../device_connection/device_connection_screen.dart';
 import '../logs/logs_screen.dart';
-import '../multi_device/multi_device_control_screen.dart';
+// import '../multi_device/multi_device_control_screen.dart';
 import '../../../data/models/ble_device_model.dart';
 import '../../../core/di/injection.dart';
 
@@ -45,34 +45,24 @@ class _ScannerScreenState extends State<ScannerScreen> {
     final theme = Theme.of(context);
     return BlocBuilder<ScannerBloc, ScannerState>(
       builder: (context, state) {
-        final inSelection = state.isSelectionMode;
-        final selectedCount = state.selectedDeviceIds.length;
+        // const inSelection = state.isSelectionMode;  // multi-select disabled
+        // final selectedCount = state.selectedDeviceIds.length;
 
         return PopScope(
-          canPop: !inSelection,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop) context.read<ScannerBloc>().add(ScannerSelectionCleared());
-          },
+          canPop: true,
+          // onPopInvokedWithResult: (didPop, _) {
+          //   if (!didPop) context.read<ScannerBloc>().add(ScannerSelectionCleared());
+          // },
           child: Scaffold(
             appBar: AppBar(
-              title: inSelection
-                  ? Text('$selectedCount selected',
-                      style: const TextStyle(fontWeight: FontWeight.bold))
-                  : const Text('BLE Device Scanner', style: TextStyle(fontWeight: FontWeight.bold)),
-              leading: inSelection
-                  ? IconButton(
-                      icon: const Icon(Icons.close),
-                      tooltip: 'Cancel selection',
-                      onPressed: () => context.read<ScannerBloc>().add(ScannerSelectionCleared()),
-                    )
-                  : null,
+              title: const Text('BLE Device Scanner', style: TextStyle(fontWeight: FontWeight.bold)),
+              // leading: inSelection ? IconButton(...) : null,
               actions: [
-                if (!inSelection)
-                  IconButton(
-                    icon: const Icon(Icons.list_alt),
-                    tooltip: 'Logs',
-                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LogsScreen())),
-                  ),
+                IconButton(
+                  icon: const Icon(Icons.list_alt),
+                  tooltip: 'Logs',
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const LogsScreen())),
+                ),
                 const SizedBox(width: 8),
               ],
             ),
@@ -84,8 +74,8 @@ class _ScannerScreenState extends State<ScannerScreen> {
               child: CustomScrollView(
                 slivers: [
                   SliverToBoxAdapter(child: _buildHeader(context, state, theme)),
-                  if (inSelection)
-                    SliverToBoxAdapter(child: _buildSelectionBanner(context, state, theme)),
+                  // if (inSelection)
+                  //   SliverToBoxAdapter(child: _buildSelectionBanner(context, state, theme)),
                   if (state.status == ScannerStatus.permissionDenied)
                     SliverFillRemaining(child: _buildPermissionDenied(context, theme))
                   else if (state.filteredDevices.isEmpty && state.status != ScannerStatus.scanning)
@@ -95,19 +85,15 @@ class _ScannerScreenState extends State<ScannerScreen> {
                       itemCount: state.filteredDevices.length,
                       itemBuilder: (context, index) {
                         final device = state.filteredDevices[index];
-                        final isSelected = state.isSelected(device.id);
+                        // final isSelected = state.isSelected(device.id);
                         return DeviceListItem(
                           device: device,
                           onConnect: () => _navigateToDevice(context, device),
-                          isSelectionMode: inSelection,
-                          isSelected: isSelected,
-                          canSelect: state.canSelectMore || isSelected,
-                          onLongPress: () => context
-                              .read<ScannerBloc>()
-                              .add(ScannerDeviceToggleSelected(device)),
-                          onToggleSelect: () => context
-                              .read<ScannerBloc>()
-                              .add(ScannerDeviceToggleSelected(device)),
+                          isSelectionMode: false,
+                          isSelected: false,
+                          canSelect: false,
+                          // onLongPress: () => context.read<ScannerBloc>().add(ScannerDeviceToggleSelected(device)),
+                          // onToggleSelect: () => context.read<ScannerBloc>().add(ScannerDeviceToggleSelected(device)),
                         );
                       },
                     ),
@@ -130,15 +116,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
                 ],
               ),
             ),
-            floatingActionButton: inSelection
-                ? FloatingActionButton.extended(
-                    onPressed: selectedCount > 0
-                        ? () => _navigateToMultiDevice(context, state)
-                        : null,
-                    icon: const Icon(Icons.bolt),
-                    label: Text('Connect $selectedCount Device${selectedCount == 1 ? '' : 's'}'),
-                  )
-                : FloatingActionButton.extended(
+            floatingActionButton: FloatingActionButton.extended(
                     onPressed: state.isScanning
                         ? () => context.read<ScannerBloc>().add(ScannerStopRequested())
                         : () => context.read<ScannerBloc>().add(ScannerStartRequested()),
@@ -153,28 +131,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
     );
   }
 
-  Widget _buildSelectionBanner(BuildContext context, ScannerState state, ThemeData theme) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.primaryContainer.withAlpha(160),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.info_outline, size: 16, color: theme.colorScheme.primary),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Long press to select — tap "Connect X Devices" to proceed',
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onPrimaryContainer),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  // Widget _buildSelectionBanner(BuildContext context, ScannerState state, ThemeData theme) { ... }
 
   Widget _buildHeader(BuildContext context, ScannerState state, ThemeData theme) {
     return Padding(
@@ -300,19 +257,5 @@ class _ScannerScreenState extends State<ScannerScreen> {
     );
   }
 
-  void _navigateToMultiDevice(BuildContext context, ScannerState state) {
-    final selected = state.devices
-        .where((d) => state.selectedDeviceIds.contains(d.id))
-        .toList();
-    // Stop scan before connecting — Android cannot scan + multi-connect simultaneously.
-    context.read<ScannerBloc>()
-      ..add(ScannerStopRequested())
-      ..add(ScannerSelectionCleared());
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => MultiDeviceControlScreen(devices: selected),
-      ),
-    );
-  }
+  // void _navigateToMultiDevice(BuildContext context, ScannerState state) { ... }
 }

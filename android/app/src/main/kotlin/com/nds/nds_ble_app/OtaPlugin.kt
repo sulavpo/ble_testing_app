@@ -273,17 +273,6 @@ class OtaSession(
             return ok && st == BluetoothGatt.GATT_SUCCESS
         }
 
-        fun readRaw(): ByteArray? {
-            val latch = CountDownLatch(1)
-            readStatus.set(BluetoothGatt.GATT_SUCCESS)
-            readResult.set(null)
-            readLatch.set(latch)
-            if (!g.readCharacteristic(char)) { readLatch.set(null); return null }
-            latch.await(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            readLatch.set(null)
-            return if (readStatus.get() == BluetoothGatt.GATT_SUCCESS) readResult.get() else null
-        }
-
         val blockSize = blockData.size
 
         if (!writeRaw(byteArrayOf(0x04) + u32le(blockIndex) + u16le(chunkCount) + u16le(chunkPayload), true)) {
@@ -304,20 +293,6 @@ class OtaSession(
             mainHandler.post { result.error("WRITE_FAILED", "BLOCK_CHECK failed blk=$blockIndex", null) }; return
         }
         Thread.sleep(100)
-
-        val bitmap = readRaw()
-        if (bitmap == null) {
-            mainHandler.post { result.error("READ_FAILED", "Bitmap read failed blk=$blockIndex", null) }; return
-        }
-
-        for (ci in 0 until chunkCount) {
-            if (1 + ci >= bitmap.size || bitmap[1 + ci] != 0xFF.toByte()) {
-                val cOffset = ci * chunkPayload
-                val cEnd    = minOf(cOffset + chunkPayload, blockSize)
-                val cData   = blockData.copyOfRange(cOffset, cEnd)
-                writeRaw(byteArrayOf(0x08) + u16le(ci) + u16le(cData.size) + cData, false)
-            }
-        }
 
         if (!writeRaw(byteArrayOf(0x07), true)) {
             mainHandler.post { result.error("WRITE_FAILED", "BLOCK_COMPLETE failed blk=$blockIndex", null) }; return
